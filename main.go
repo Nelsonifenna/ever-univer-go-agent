@@ -5,9 +5,15 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
 )
+
+const version = "0.2.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -17,39 +23,80 @@ func main() {
 }
 
 func run() error {
-	root := flag.String("root", "practice", "practice directory the file tools are allowed to access")
+	root := flag.String("root", "practice", "existing practice directory the file tools are allowed to access")
 	providerName := flag.String("provider", envOrDefault("AGENT_PROVIDER", "anthropic"), "model provider: anthropic or openai")
 	model := flag.String("model", "", "model ID; overrides ANTHROPIC_MODEL or OPENAI_MODEL")
 	baseURL := flag.String("base-url", "", "provider base URL; overrides ANTHROPIC_BASE_URL or OPENAI_BASE_URL")
-	demo := flag.Bool("demo", false, "run the offline demo provider; no API key or LLM is used")
+	demo := flag.Bool("demo", false, "run the offline demo provider on a temporary copy; no API key or LLM is used")
 	once := flag.String("once", "", "send one request, print the result, and exit")
-	maxSteps := flag.Int("max-steps", 20, "maximum model steps for one request")
+	maxSteps := flag.Int("max-steps", 20, "maximum model steps for one request (1 to 100)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
-	if err := os.MkdirAll(*root, 0o755); err != nil {
-		return err
+	if *showVersion {
+		fmt.Printf("ever-univer-go-agent %s\n", version)
+		return nil
 	}
-	fileTools, err := NewFileTools(*root)
-	if err != nil {
-		return err
+	if flag.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flag.Args(), " "))
+	}
+	if *maxSteps < 1 || *maxSteps > 100 {
+		return fmt.Errorf("-max-steps must be between 1 and 100")
+	}
+	onceSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "once" {
+			onceSet = true
+		}
+	})
+	if onceSet && strings.TrimSpace(*once) == "" {
+		return fmt.Errorf("-once must not be empty")
+	}
+	if *demo && onceSet {
+		return fmt.Errorf("-demo cannot be combined with -once; the demo runs its fixed sample.txt check")
 	}
 
 	provider, err := buildProvider(*providerName, *model, *baseURL, *demo)
 	if err != nil {
 		return err
 	}
+	if validator, ok := provider.(interface{ Validate() error }); ok {
+		if err := validator.Validate(); err != nil {
+			return err
+		}
+	}
 
-	agent := NewAgent(provider, fileTools.Definitions(), os.Stdout, *maxSteps)
-	ctx := context.Background()
+	effectiveRoot := *root
+	if *demo {
+		tempRoot, cleanup, err := copyPracticeForDemo(*root)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		effectiveRoot = tempRoot
+		fmt.Printf("Demo uses a temporary copy at %s\nYour original %s folder will not be changed.\n\n", tempRoot, *root)
+	}
 
-	fmt.Printf("Basic Go agent\nProvider: %s\nPractice directory: %s\n\n", provider.Name(), fileTools.Root)
+	fileTools, err := NewFileTools(effectiveRoot)
+	if err != nil {
+		return err
+	}
 
-	if strings.TrimSpace(*once) != "" {
+	agent, err := NewAgent(provider, fileTools.Definitions(), os.Stdout, *maxSteps)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	fmt.Printf("Basic Go agent %s\nProvider: %s\nPractice directory: %s\n\n", version, provider.Name(), fileTools.Root)
+
+	if onceSet {
 		answer, err := agent.RunTurn(ctx, *once)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Agent: %s\n", answer)
+		fmt.Printf("Agent: %s\n", sanitizeForDisplay(answer))
 		return nil
 	}
 
@@ -58,7 +105,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Agent: %s\n", answer)
+		fmt.Printf("Agent: %s\n", sanitizeForDisplay(answer))
 		return nil
 	}
 
@@ -68,24 +115,23 @@ func run() error {
 		fmt.Print("\nYou: ")
 		line, err := reader.ReadString('\n')
 		line = strings.TrimSpace(line)
-		if line == "/exit" || line == "/quit" {
+		switch {
+		case line == "/exit" || line == "/quit":
 			return nil
-		}
-		if line == "/help" {
+		case line == "/help":
 			fmt.Println("Ask the agent to list, read, or edit files in the practice directory.")
 			fmt.Println("Example: Find sample.txt, read it, change Status: TODO to Status: DONE, and verify the edit.")
-			continue
-		}
-		if line == "/history" {
+		case line == "/history":
 			printHistory(agent.History())
-			continue
-		}
-		if line != "" {
+		case strings.HasPrefix(line, "/"):
+			fmt.Printf("Unknown command %q. Use /history, /help, or /exit.\n", line)
+		case line != "":
 			answer, turnErr := agent.RunTurn(ctx, line)
 			if turnErr != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", turnErr)
+				fmt.Println("The session history was kept in a valid shape, so you can correct the problem and try again.")
 			} else {
-				fmt.Printf("Agent: %s\n", answer)
+				fmt.Printf("Agent: %s\n", sanitizeForDisplay(answer))
 			}
 		}
 		if err != nil {
@@ -99,28 +145,30 @@ func buildProvider(name, model, baseURL string, demo bool) (Provider, error) {
 		return &DemoProvider{}, nil
 	}
 
+	model = strings.TrimSpace(model)
+	baseURL = strings.TrimSpace(baseURL)
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "anthropic":
 		if model == "" {
-			model = os.Getenv("ANTHROPIC_MODEL")
+			model = strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL"))
 		}
 		if baseURL == "" {
-			baseURL = os.Getenv("ANTHROPIC_BASE_URL")
+			baseURL = strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL"))
 		}
 		return &AnthropicProvider{
-			APIKey:  os.Getenv("ANTHROPIC_API_KEY"),
+			APIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
 			Model:   model,
 			BaseURL: baseURL,
 		}, nil
 	case "openai", "openai-compatible":
 		if model == "" {
-			model = os.Getenv("OPENAI_MODEL")
+			model = strings.TrimSpace(os.Getenv("OPENAI_MODEL"))
 		}
 		if baseURL == "" {
-			baseURL = os.Getenv("OPENAI_BASE_URL")
+			baseURL = strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
 		}
 		return &OpenAIProvider{
-			APIKey:  os.Getenv("OPENAI_API_KEY"),
+			APIKey:  strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 			Model:   model,
 			BaseURL: baseURL,
 		}, nil
@@ -156,4 +204,86 @@ func printHistory(history []Message) {
 		}
 		fmt.Printf("%d. %s: %s\n", i+1, message.Role, truncateForDisplay(summary, 160))
 	}
+}
+
+// copyPracticeForDemo copies a small practice directory to a temporary
+// folder so the quick-start demo does not dirty the Git working tree.
+// Sensitive files and symlinks are skipped.
+func copyPracticeForDemo(root string) (string, func(), error) {
+	sourceTools, err := NewFileTools(root)
+	if err != nil {
+		return "", nil, err
+	}
+	tempRoot, err := os.MkdirTemp("", "ever-univer-go-agent-demo-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tempRoot) }
+
+	copied := 0
+	err = filepath.WalkDir(sourceTools.Root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == sourceTools.Root {
+			return nil
+		}
+		rel, err := filepath.Rel(sourceTools.Root, path)
+		if err != nil {
+			return err
+		}
+		if isSensitiveRelPath(filepath.ToSlash(rel)) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		target := filepath.Join(tempRoot, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() > maxFileBytes {
+			return fmt.Errorf("demo copy skipped %q because it is larger than %d bytes; use a smaller practice directory", rel, maxFileBytes)
+		}
+		copied++
+		if copied > maxListItems {
+			return fmt.Errorf("demo practice directory has too many files (limit %d)", maxListItems)
+		}
+		return copyFile(path, target, info.Mode().Perm())
+	})
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return tempRoot, cleanup, nil
+}
+
+func copyFile(source, target string, perm fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, io.LimitReader(in, maxFileBytes+1)); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

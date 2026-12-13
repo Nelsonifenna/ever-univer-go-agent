@@ -20,7 +20,10 @@ func TestAgentLoopWithDemoProvider(t *testing.T) {
 	}
 
 	var trace bytes.Buffer
-	agent := NewAgent(&DemoProvider{}, fileTools.Definitions(), &trace, 20)
+	agent, err := NewAgent(&DemoProvider{}, fileTools.Definitions(), &trace, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
 	answer, err := agent.RunTurn(context.Background(), "Find sample.txt, read it, change Status: TODO to Status: DONE, and verify the edit.")
 	if err != nil {
 		t.Fatal(err)

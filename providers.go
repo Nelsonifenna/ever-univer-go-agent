@@ -6,13 +6,65 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
 func defaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 120 * time.Second}
+	return &http.Client{
+		Timeout: 120 * time.Second,
+		// Model API calls carry credentials. Refuse redirects instead of
+		// risking credential headers being forwarded to another host.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// validateProviderConfig checks the parts of provider setup that can be
+// checked before any request is sent. It never prints secret values.
+func validateProviderConfig(providerName, apiKey, model, baseURL, keyEnv, modelEnv string) error {
+	if strings.TrimSpace(apiKey) == "" {
+		return fmt.Errorf("%s is not set", keyEnv)
+	}
+	if strings.TrimSpace(model) == "" {
+		return fmt.Errorf("%s is not set; choose a model available from your %s provider", modelEnv, providerName)
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		return nil
+	}
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("invalid provider base URL %q", baseURL)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("provider base URL must not contain credentials")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("provider base URL must not contain a query string or fragment")
+	}
+	if parsed.Scheme == "https" {
+		return nil
+	}
+	if parsed.Scheme == "http" && isLocalhost(parsed.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("provider base URL must use https (http is allowed only for localhost): %q", baseURL)
+}
+
+func isLocalhost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func stringPointer(s string) *string {
+	return &s
 }
 
 func postJSON(ctx context.Context, client *http.Client, url string, headers map[string]string, payload any, dst any) error {
@@ -60,18 +112,21 @@ func (p *AnthropicProvider) Name() string {
 	return "anthropic:" + p.Model
 }
 
+func (p *AnthropicProvider) Validate() error {
+	return validateProviderConfig("Anthropic", p.APIKey, p.Model, p.BaseURL, "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL")
+}
+
 func (p *AnthropicProvider) Complete(ctx context.Context, system string, history []Message, tools []ToolDefinition) (Message, error) {
-	if p.APIKey == "" {
-		return Message{}, fmt.Errorf("ANTHROPIC_API_KEY is not set")
+	if err := p.Validate(); err != nil {
+		return Message{}, err
 	}
-	if p.Model == "" {
-		return Message{}, fmt.Errorf("ANTHROPIC_MODEL is not set; choose a model available to your Anthropic account")
-	}
+	p.APIKey = strings.TrimSpace(p.APIKey)
+	p.Model = strings.TrimSpace(p.Model)
 	client := p.Client
 	if client == nil {
 		client = defaultHTTPClient()
 	}
-	base := strings.TrimRight(p.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
 		base = "https://api.anthropic.com"
 	}
@@ -79,12 +134,12 @@ func (p *AnthropicProvider) Complete(ctx context.Context, system string, history
 
 	type contentBlock struct {
 		Type      string          `json:"type"`
-		Text      string          `json:"text,omitempty"`
+		Text      *string         `json:"text,omitempty"`
 		ID        string          `json:"id,omitempty"`
 		Name      string          `json:"name,omitempty"`
 		Input     json.RawMessage `json:"input,omitempty"`
 		ToolUseID string          `json:"tool_use_id,omitempty"`
-		Content   string          `json:"content,omitempty"`
+		Content   *string         `json:"content,omitempty"`
 		IsError   bool            `json:"is_error,omitempty"`
 	}
 	type apiMessage struct {
@@ -103,12 +158,12 @@ func (p *AnthropicProvider) Complete(ctx context.Context, system string, history
 		case "user":
 			messages = append(messages, apiMessage{
 				Role:    "user",
-				Content: []contentBlock{{Type: "text", Text: message.Text}},
+				Content: []contentBlock{{Type: "text", Text: stringPointer(message.Text)}},
 			})
 		case "assistant":
 			var blocks []contentBlock
 			if strings.TrimSpace(message.Text) != "" {
-				blocks = append(blocks, contentBlock{Type: "text", Text: message.Text})
+				blocks = append(blocks, contentBlock{Type: "text", Text: stringPointer(message.Text)})
 			}
 			for _, call := range message.ToolCalls {
 				input := call.Input
@@ -123,7 +178,7 @@ func (p *AnthropicProvider) Complete(ctx context.Context, system string, history
 				})
 			}
 			if len(blocks) == 0 {
-				blocks = append(blocks, contentBlock{Type: "text", Text: ""})
+				blocks = append(blocks, contentBlock{Type: "text", Text: stringPointer("")})
 			}
 			messages = append(messages, apiMessage{Role: "assistant", Content: blocks})
 		case "tool":
@@ -132,7 +187,7 @@ func (p *AnthropicProvider) Complete(ctx context.Context, system string, history
 				blocks = append(blocks, contentBlock{
 					Type:      "tool_result",
 					ToolUseID: result.ID,
-					Content:   result.Content,
+					Content:   stringPointer(result.Content),
 					IsError:   result.IsError,
 				})
 			}
@@ -175,6 +230,19 @@ func (p *AnthropicProvider) Complete(ctx context.Context, system string, history
 		return Message{}, err
 	}
 
+	switch response.StopReason {
+	case "", "end_turn", "tool_use", "stop_sequence":
+		// Complete enough to use.
+	case "max_tokens":
+		return Message{}, fmt.Errorf("model response was cut off at max_tokens; no tool call was executed from the partial response")
+	case "refusal":
+		return Message{}, fmt.Errorf("model refused the request")
+	case "pause_turn":
+		return Message{}, fmt.Errorf("model paused the turn; this basic agent does not resume paused turns")
+	default:
+		return Message{}, fmt.Errorf("model returned unsupported stop_reason %q", response.StopReason)
+	}
+
 	assistant := Message{Role: "assistant"}
 	var textParts []string
 	for _, block := range response.Content {
@@ -190,7 +258,7 @@ func (p *AnthropicProvider) Complete(ctx context.Context, system string, history
 		}
 	}
 	assistant.Text = strings.Join(textParts, "\n")
-	if assistant.Text == "" && len(assistant.ToolCalls) == 0 {
+	if strings.TrimSpace(assistant.Text) == "" && len(assistant.ToolCalls) == 0 {
 		return Message{}, fmt.Errorf("model returned no text or tool call (stop_reason %q)", response.StopReason)
 	}
 	return assistant, nil
@@ -208,18 +276,21 @@ func (p *OpenAIProvider) Name() string {
 	return "openai-compatible:" + p.Model
 }
 
+func (p *OpenAIProvider) Validate() error {
+	return validateProviderConfig("OpenAI-compatible", p.APIKey, p.Model, p.BaseURL, "OPENAI_API_KEY", "OPENAI_MODEL")
+}
+
 func (p *OpenAIProvider) Complete(ctx context.Context, system string, history []Message, tools []ToolDefinition) (Message, error) {
-	if p.APIKey == "" {
-		return Message{}, fmt.Errorf("OPENAI_API_KEY is not set")
+	if err := p.Validate(); err != nil {
+		return Message{}, err
 	}
-	if p.Model == "" {
-		return Message{}, fmt.Errorf("OPENAI_MODEL is not set; choose a model available from your provider")
-	}
+	p.APIKey = strings.TrimSpace(p.APIKey)
+	p.Model = strings.TrimSpace(p.Model)
 	client := p.Client
 	if client == nil {
 		client = defaultHTTPClient()
 	}
-	base := strings.TrimRight(p.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
@@ -239,7 +310,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, system string, history []
 	}
 	type apiMessage struct {
 		Role       string        `json:"role"`
-		Content    string        `json:"content,omitempty"`
+		Content    *string       `json:"content,omitempty"`
 		ToolCalls  []apiToolCall `json:"tool_calls,omitempty"`
 		ToolCallID string        `json:"tool_call_id,omitempty"`
 	}
@@ -252,13 +323,16 @@ func (p *OpenAIProvider) Complete(ctx context.Context, system string, history []
 		} `json:"function"`
 	}
 
-	messages := []apiMessage{{Role: "system", Content: system}}
+	messages := []apiMessage{{Role: "system", Content: stringPointer(system)}}
 	for _, message := range history {
 		switch message.Role {
 		case "user":
-			messages = append(messages, apiMessage{Role: "user", Content: message.Text})
+			messages = append(messages, apiMessage{Role: "user", Content: stringPointer(message.Text)})
 		case "assistant":
-			apiMsg := apiMessage{Role: "assistant", Content: message.Text}
+			apiMsg := apiMessage{Role: "assistant"}
+			if message.Text != "" {
+				apiMsg.Content = stringPointer(message.Text)
+			}
 			for _, call := range message.ToolCalls {
 				arguments := string(call.Input)
 				if arguments == "" {
@@ -278,7 +352,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, system string, history []
 			for _, result := range message.ToolResults {
 				messages = append(messages, apiMessage{
 					Role:       "tool",
-					Content:    result.Content,
+					Content:    stringPointer(result.Content),
 					ToolCallID: result.ID,
 				})
 			}
@@ -325,6 +399,16 @@ func (p *OpenAIProvider) Complete(ctx context.Context, system string, history []
 	}
 
 	choice := response.Choices[0]
+	switch choice.FinishReason {
+	case "", "stop", "tool_calls":
+		// Complete enough to use.
+	case "length":
+		return Message{}, fmt.Errorf("model response was cut off by the length limit; no tool call was executed from the partial response")
+	case "content_filter":
+		return Message{}, fmt.Errorf("model response was stopped by the provider content filter")
+	default:
+		return Message{}, fmt.Errorf("model returned unsupported finish_reason %q", choice.FinishReason)
+	}
 	assistant := Message{Role: "assistant"}
 	if choice.Message.Content != nil {
 		assistant.Text = *choice.Message.Content
@@ -334,9 +418,9 @@ func (p *OpenAIProvider) Complete(ctx context.Context, system string, history []
 		if arguments == "" {
 			arguments = "{}"
 		}
-		if !json.Valid([]byte(arguments)) {
-			quoted, _ := json.Marshal(arguments)
-			arguments = string(quoted)
+		var argumentsObject map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(arguments), &argumentsObject); err != nil || argumentsObject == nil {
+			return Message{}, fmt.Errorf("model returned tool call %q with arguments that are not a JSON object", call.Function.Name)
 		}
 		assistant.ToolCalls = append(assistant.ToolCalls, ToolCall{
 			ID:    call.ID,
