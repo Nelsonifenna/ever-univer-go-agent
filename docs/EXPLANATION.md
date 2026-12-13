@@ -40,7 +40,7 @@ That is context management in its simplest form: if it is in history, it can
 influence the next model answer; if it is not in history, the model does not
 see it.
 
-### 3. The model asks for `list_files`
+### 3. The demo provider asks for `list_files`
 
 The assistant message contains a tool call:
 
@@ -48,8 +48,9 @@ The assistant message contains a tool call:
 {"path": "."}
 ```
 
-The model has not listed anything itself. It has only asked the Go program to
-run `list_files`.
+With a real model, the model has not listed anything itself. It has only
+asked the Go program to run `list_files`. The demo provider makes the same
+kind of request, deterministically.
 
 ### 4. Go runs the tool and returns the result
 
@@ -65,7 +66,7 @@ function defined in `tools.go`.
 
 That result is appended to history as a tool message.
 
-### 5. The model asks for `read_file`
+### 5. The provider asks for `read_file`
 
 On the next step, the model sees the earlier request, its own `list_files`
 call, and the list result. It can now ask for:
@@ -77,7 +78,7 @@ call, and the list result. It can now ask for:
 Go reads the file and returns its contents as another tool result. The model
 now sees `Status: TODO` because the file contents entered its context.
 
-### 6. The model asks for `edit_file`
+### 6. The provider asks for `edit_file`
 
 Next, the model requests an exact replacement:
 
@@ -95,7 +96,7 @@ Go checks that the path stays inside the practice directory and that
 This exact-once rule prevents a vague edit from changing several places by
 accident.
 
-### 7. The model verifies by reading again
+### 7. Verification by reading again
 
 The system prompt tells the agent to read an edited file back before claiming
 success. The next tool call is another `read_file`, and the result now contains
@@ -105,7 +106,7 @@ That read-back is evidence. The earlier `OK: edited sample.txt` message only
 proved that the write operation reported success; the new file contents prove
 what is actually in the file.
 
-### 8. The model gives a final answer
+### 8. Final answer
 
 When an assistant message contains no tool calls, `RunTurn` returns its text
 as the final answer for your request.
