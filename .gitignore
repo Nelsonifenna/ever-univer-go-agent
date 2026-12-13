@@ -1,9 +1,13 @@
 .env
 .env.*
-!.env.example
+.envrc
 bin/
 runs/
+ever-univer-go-agent
+ever-univer-go-agent.exe
 *.test
 *.out
 coverage.out
 .DS_Store
+.idea/
+.vscode/
