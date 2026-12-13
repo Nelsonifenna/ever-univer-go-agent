@@ -1,52 +1,65 @@
 # Ever Univer Go Agent
 
-A small, working CLI agent in Go, built as preparation for Ever Univer
-Workshop 3, "What Harness² Can Do".
+[![CI](https://github.com/Nelsonifenna/ever-univer-go-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Nelsonifenna/ever-univer-go-agent/actions/workflows/ci.yml)
 
-The agent can talk to a model, let the model request three file tools, run
-those tools inside one practice directory, send the results back to the model,
-and continue until the model gives a final answer.
+A small CLI agent in Go, built while preparing for Ever Univer Workshop 3,
+"What Harness² Can Do".
+
+The program sends your request and the conversation history to a model. The
+model can ask for three file tools. Go runs the tool inside one practice
+directory, sends the result back, and the loop continues until the model
+answers.
+
+```text
+You -> agent loop -> model
+          ^            |
+          |            v
+      tool result   tool call
+          |            |
+          +--- Go file tools (practice/ only)
+```
 
 Tools:
 
-- `list_files`: list files in the practice directory
-- `read_file`: read a text file in the practice directory
-- `edit_file`: replace one exact piece of text, or create a new text file
+- `list_files`: list the practice directory, sensitive files omitted
+- `read_file`: read a UTF-8 text file
+- `edit_file`: replace one exact piece of text, or create a new file
 
-This project intentionally does **not** implement Harness² yet. It contains
-the basic agent plus a written plan for adding Harness² around it:
-[`docs/HARNESS2_PLAN.md`](docs/HARNESS2_PLAN.md).
+## Status
+
+Honest status, so nobody has to guess:
+
+- Offline demo: verified. It lists, reads, edits, and reads back
+  `sample.txt` on a temporary copy.
+- Tests: unit tests cover the loop, tools, path safety, and provider request
+  and response conversion against local mock servers.
+- Real model run: not verified yet. That needs a provider key and model ID
+  set locally.
+- Harness²: plan only, in [`docs/HARNESS2_PLAN.md`](docs/HARNESS2_PLAN.md).
+  It is not implemented yet.
+- Audit: the first published version was reviewed and several real bugs were
+  found and fixed. See [`docs/AUDIT_NOTES.md`](docs/AUDIT_NOTES.md).
 
 ## Quick start: offline demo
 
-Install Go 1.23 or newer from <https://go.dev/dl/>, then run:
+Install Go 1.23 or newer from <https://go.dev/dl/>, then:
 
 ```bash
+git clone https://github.com/Nelsonifenna/ever-univer-go-agent.git
+cd ever-univer-go-agent
 go run . -demo
 ```
 
 The demo uses a deterministic offline provider. It is not an LLM and needs no
-API key. It proves that the loop and tools work by listing the practice
-directory, reading `practice/sample.txt`, changing `Status: TODO` to
-`Status: DONE`, and reading the file back.
+API key. It runs on a temporary copy of `practice/`, so your Git working
+tree stays clean. If a step fails, it says so instead of claiming success.
 
-To run the demo again from the original state, change `Status: DONE` back to
-`Status: TODO` in `practice/sample.txt`, or point `-root` at a fresh copy of
-the practice directory.
+## Run with a real model
 
-Run the tests:
+Keys are read from environment variables only. The program does not load
+`.env` files. Never commit a key or paste one into chat.
 
-```bash
-go test ./...
-go vet ./...
-```
-
-## Run with Anthropic
-
-Set the key and a model ID available to your Anthropic account in your local
-environment. Never paste an API key into chat, source code, or Git.
-
-macOS or Linux:
+Anthropic, macOS or Linux:
 
 ```bash
 export ANTHROPIC_API_KEY="your-key-here"
@@ -54,23 +67,7 @@ export ANTHROPIC_MODEL="your-model-id"
 go run . -provider anthropic
 ```
 
-Windows PowerShell:
-
-```powershell
-$env:ANTHROPIC_API_KEY = "your-key-here"
-$env:ANTHROPIC_MODEL = "your-model-id"
-go run . -provider anthropic
-```
-
-Optional custom endpoint:
-
-```bash
-export ANTHROPIC_BASE_URL="https://api.anthropic.com"
-```
-
-## Run with an OpenAI-compatible provider
-
-macOS or Linux:
+OpenAI-compatible, macOS or Linux:
 
 ```bash
 export OPENAI_API_KEY="your-key-here"
@@ -79,70 +76,74 @@ export OPENAI_BASE_URL="https://api.openai.com/v1"
 go run . -provider openai
 ```
 
-Windows PowerShell:
+Windows PowerShell uses the same names:
 
 ```powershell
-$env:OPENAI_API_KEY = "your-key-here"
-$env:OPENAI_MODEL = "your-model-id"
-$env:OPENAI_BASE_URL = "https://api.openai.com/v1"
-go run . -provider openai
+$env:ANTHROPIC_API_KEY = "your-key-here"
+$env:ANTHROPIC_MODEL = "your-model-id"
+go run . -provider anthropic
 ```
 
-For another OpenAI-compatible provider, change `OPENAI_BASE_URL` and
-`OPENAI_MODEL` to that provider's documented values.
+Base URLs must use HTTPS, except for localhost. That protects the API key
+from being sent in plaintext.
 
-## One request without interactive chat
+One request without interactive chat:
 
 ```bash
 go run . -provider anthropic -once "Find sample.txt, read it, change Status: TODO to Status: DONE, and verify the edit."
 ```
 
-Useful flags:
+Flags: `-root`, `-provider`, `-model`, `-base-url`, `-demo`, `-once`,
+`-max-steps`, `-version`. Interactive commands: `/history`, `/help`, `/exit`.
+
+## Safety, in plain terms
+
+- The file tools only accept relative paths inside the practice directory,
+  after symlink resolution. Edits refuse symlinked targets.
+- Sensitive paths such as `.env`, `.git`, and private keys are denied and
+  omitted from listings.
+- Anything readable in the practice directory may be sent to the model
+  provider. Keep that folder small and free of secrets.
+- Edits must match exactly once. There is no shell tool.
+- There is no approval prompt before each edit yet, and a real model can
+  still make a wrong edit inside the practice directory. Use copies of files
+  you care about, or run the project in a sandbox such as a Docker sandbox
+  with only this project mounted.
+
+More detail: [`SECURITY.md`](SECURITY.md).
+
+There is deliberately no public website version. Exposing `edit_file` and a
+model API key on the open internet would be unsafe.
+
+## How it works
+
+- [`docs/EXPLANATION.md`](docs/EXPLANATION.md) walks through the checked run
+  step by step: request, history, tool call, tool result, edit, read-back.
+- [`docs/HARNESS2_PLAN.md`](docs/HARNESS2_PLAN.md) maps the eight Harness²
+  components onto this codebase and gives an ordered implementation plan.
+- [`docs/QUESTIONS.md`](docs/QUESTIONS.md) lists open questions for the
+  workshop.
+- [`docs/AUDIT_NOTES.md`](docs/AUDIT_NOTES.md) records bugs found in review
+  and how they were fixed.
 
 ```text
--root practice       Directory the file tools may access
--provider anthropic  anthropic or openai
--model MODEL_ID      Override the model environment variable
--base-url URL        Override the provider base URL
--demo                Offline deterministic demo, no LLM
--once "request"      Send one request and exit
--max-steps 20        Maximum model steps for one request
+agent.go             Loop, history, tool dispatch
+tools.go             list_files, read_file, edit_file, path safety
+providers.go         Anthropic and OpenAI-compatible connections
+demo.go              Offline demo provider
+main.go              Flags, validation, interactive chat
+practice/sample.txt  File used by the workshop check
 ```
 
-Interactive commands: `/history`, `/help`, `/exit`.
+## Development
 
-## Safety design
-
-- File tools only accept relative paths.
-- Paths must stay inside the practice directory after symbolic links are
-  resolved.
-- There is no shell or command-execution tool.
-- `edit_file` requires the old text to occur exactly once.
-- Reads and edits are limited to 256 KiB text files.
-- API keys are read from environment variables only.
-- A public web version is deliberately not provided: exposing `edit_file`
-  and a model API key on the public internet would be unsafe. "Live" for this
-  project means a public source repository that anyone can clone and run
-  locally or in a sandbox.
-
-If you run a coding agent such as OpenCode on your own computer, use an
-isolated environment such as a Docker sandbox and only mount this project or
-a copy of the practice directory.
-
-## Project map
-
-```text
-agent.go            Agent loop, conversation history, tool dispatch
-tools.go            list_files, read_file, edit_file, path safety
-providers.go        Anthropic and OpenAI-compatible model connections
-demo.go             Offline deterministic provider for the checked example
-main.go             Command-line flags and interactive chat
-practice/sample.txt File used by the workshop check
-docs/EXPLANATION.md Plain-language explanation of the checked run
-docs/HARNESS2_PLAN.md Plan for adding Harness², not yet implemented
-docs/QUESTIONS.md   Questions to bring to the workshop or follow-up study
-docs/demo-transcript.txt Actual output from the verified demo run
+```bash
+gofmt -w .
+go vet ./...
+go test -race -count=1 ./...
 ```
+
+Standard library only. No third-party dependencies.
 
 ## Sources
 

@@ -1,14 +1,18 @@
-Command: go run . -demo -root /tmp/ever-univer-practice-check
+Command: go run . -demo
 Note: demo provider is deterministic and offline. It proves the loop and tools; it is not an LLM.
+The temporary demo path varies by run and has been shortened below.
 
-Basic Go agent
+Demo uses a temporary copy at /tmp/ever-univer-go-agent-demo-XXXX
+Your original practice folder will not be changed.
+
+Basic Go agent 0.2.0
 Provider: demo (offline, no LLM)
-Practice directory: /tmp/ever-univer-practice-check
+Practice directory: /tmp/ever-univer-go-agent-demo-XXXX
 
 Agent: I will first look inside the practice directory.
 [tool] list_files({"path":"."})
 [tool result] ["sample.txt"]
-Agent: I found the practice files. Now I will read sample.txt.
+Agent: I found sample.txt. Now I will read it.
 [tool] read_file({"path":"sample.txt"})
 [tool result] Ever Univer workshop practice file
 
@@ -29,10 +33,10 @@ Task: ask the agent to find this file, read it, change the status to DONE,
 and read it back to verify the edit.
 Agent: Done. I listed the practice directory, read sample.txt, changed Status: TODO to Status: DONE, and read the file back to verify the change.
 
---- sample.txt after the run ---
+--- practice/sample.txt in the repository after the run ---
 Ever Univer workshop practice file
 
-Status: DONE
+Status: TODO
 
 Task: ask the agent to find this file, read it, change the status to DONE,
 and read it back to verify the edit.

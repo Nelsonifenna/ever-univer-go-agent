@@ -1,6 +1,7 @@
 # Harness² integration plan for this Go agent
 
-Status: **plan only**. Harness² is not implemented in this project yet.
+Status: **future design, plan only**. Harness² is not implemented in this
+project yet. Nothing in this document should be read as a current capability.
 
 ## Where this project sits
 
