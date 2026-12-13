@@ -1,0 +1,38 @@
+Command: go run . -demo -root /tmp/ever-univer-practice-check
+Note: demo provider is deterministic and offline. It proves the loop and tools; it is not an LLM.
+
+Basic Go agent
+Provider: demo (offline, no LLM)
+Practice directory: /tmp/ever-univer-practice-check
+
+Agent: I will first look inside the practice directory.
+[tool] list_files({"path":"."})
+[tool result] ["sample.txt"]
+Agent: I found the practice files. Now I will read sample.txt.
+[tool] read_file({"path":"sample.txt"})
+[tool result] Ever Univer workshop practice file
+
+Status: TODO
+
+Task: ask the agent to find this file, read it, change the status to DONE,
+and read it back to verify the edit.
+Agent: I can see the TODO marker. Now I will change it to DONE.
+[tool] edit_file({"path":"sample.txt","old_str":"Status: TODO","new_str":"Status: DONE"})
+[tool result] OK: edited sample.txt
+Agent: The edit tool reported success. I will read the file back to verify it.
+[tool] read_file({"path":"sample.txt"})
+[tool result] Ever Univer workshop practice file
+
+Status: DONE
+
+Task: ask the agent to find this file, read it, change the status to DONE,
+and read it back to verify the edit.
+Agent: Done. I listed the practice directory, read sample.txt, changed Status: TODO to Status: DONE, and read the file back to verify the change.
+
+--- sample.txt after the run ---
+Ever Univer workshop practice file
+
+Status: DONE
+
+Task: ask the agent to find this file, read it, change the status to DONE,
+and read it back to verify the edit.
