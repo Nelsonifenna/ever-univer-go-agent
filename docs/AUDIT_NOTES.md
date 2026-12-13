@@ -60,6 +60,5 @@ fixes are part of the learning.
 ## Still open
 
 - A real Anthropic or OpenAI-compatible run with a locally configured key.
-- A licence decision for the repository.
 - Harness² step 1: extracting the system prompt, guardrails, memory, and
   tool guidance into harness files with a validator.
