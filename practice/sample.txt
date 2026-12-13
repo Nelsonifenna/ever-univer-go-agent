@@ -1,0 +1,6 @@
+Ever Univer workshop practice file
+
+Status: TODO
+
+Task: ask the agent to find this file, read it, change the status to DONE,
+and read it back to verify the edit.
