@@ -145,6 +145,10 @@ go test -race -count=1 ./...
 
 Standard library only. No third-party dependencies.
 
+## Licence
+
+MIT. See [`LICENSE`](LICENSE).
+
 ## Sources
 
 - Ever Univer preparation guide: <https://everuniver.github.io/llms.txt>
