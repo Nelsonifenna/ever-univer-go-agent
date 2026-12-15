@@ -35,8 +35,12 @@ Honest status, so nobody has to guess:
   and response conversion against local mock servers.
 - Real model run: not verified yet. That needs a provider key and model ID
   set locally.
-- Harness²: plan only, in [`docs/HARNESS2_PLAN.md`](docs/HARNESS2_PLAN.md).
-  It is not implemented yet.
+- Harness²: a practical learning subset is implemented: harness files,
+  loader and validator, skill, allowlisted script, reviewer subagent, plugin
+  hooks, run recording, deterministic editor probes with KEEP_BASE, and a
+  benchmark suite. It is not the full recursive LLM editor system. See
+  [`docs/HARNESS2_PLAN.md`](docs/HARNESS2_PLAN.md) and
+  [`docs/WHAT_HAPPENED.md`](docs/WHAT_HAPPENED.md).
 - Audit: the first published version was reviewed and several real bugs were
   found and fixed. See [`docs/AUDIT_NOTES.md`](docs/AUDIT_NOTES.md).
 
@@ -94,7 +98,20 @@ go run . -provider anthropic -once "Find sample.txt, read it, change Status: TOD
 ```
 
 Flags: `-root`, `-provider`, `-model`, `-base-url`, `-demo`, `-once`,
-`-max-steps`, `-version`. Interactive commands: `/history`, `/help`, `/exit`.
+`-max-steps`, `-version`, `-harness`, `-validate-harness`, `-benchmark`,
+`-harness-probe`, `-apply`, `-record`. Interactive commands: `/history`,
+`/help`, `/exit`.
+
+Harness and benchmark checks, no API key needed:
+
+```bash
+go run . -validate-harness
+go run . -benchmark
+go run . -harness-probe
+```
+
+Runs are recorded under `runs/<run-id>/` by default. That folder is
+gitignored. Use `-record=false` to turn recording off.
 
 ## Safety, in plain terms
 
@@ -119,15 +136,23 @@ model API key on the open internet would be unsafe.
 
 - [`docs/EXPLANATION.md`](docs/EXPLANATION.md) walks through the checked run
   step by step: request, history, tool call, tool result, edit, read-back.
+- [`guide.md`](guide.md) is the study guide for Workshops 1 to 4, with
+  exercises to do yourself.
+- [`docs/WHAT_HAPPENED.md`](docs/WHAT_HAPPENED.md) explains in plain
+  language what was built, what it proves, and what it does not prove.
 - [`docs/HARNESS2_PLAN.md`](docs/HARNESS2_PLAN.md) maps the eight Harness²
-  components onto this codebase and gives an ordered implementation plan.
+  components onto this codebase and records what is implemented.
 - [`docs/QUESTIONS.md`](docs/QUESTIONS.md) lists open questions for the
   workshop.
 - [`docs/AUDIT_NOTES.md`](docs/AUDIT_NOTES.md) records bugs found in review
   and how they were fixed.
 
 ```text
-agent.go             Loop, history, tool dispatch
+agent.go             Loop, history, tool dispatch, plugin hooks
+harness.go           Harness loader, validator, skill, script, subagent, recording
+benchmark.go         Workshop 4 benchmark suite
+probe.go             Editor candidates, isolated probes, compose decision
+harness/             C1 to C8 harness components
 tools.go             list_files, read_file, edit_file, path safety
 providers.go         Anthropic and OpenAI-compatible connections
 demo.go              Offline demo provider

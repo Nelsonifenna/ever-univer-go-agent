@@ -30,6 +30,14 @@ of secrets.
 
 - A real model can still make a wrong edit inside the practice directory.
   Use a copy of files you care about, or run the project in a sandbox.
+- Harness scripts are allowlisted Python checkers under `harness/scripts/`,
+  run with python3, a timeout, validated arguments, the practice directory
+  as working directory, and a minimal environment. There is still no general
+  shell tool.
+- The reviewer subagent gets fresh history and read-only tools only.
+- Plugin hooks are declarative rules, not arbitrary code execution.
+- Run recordings under `runs/` contain the task, trajectory, result, and a
+  harness manifest. They must not contain API keys. The folder is gitignored.
 - There is no approval prompt before each edit yet.
 - There is no retry or backoff for provider rate limits yet.
 - Extended thinking and provider-specific reasoning blocks are not preserved
