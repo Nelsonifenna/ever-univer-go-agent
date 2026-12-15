@@ -1,0 +1,17 @@
+{
+  "hooks": [
+    {
+      "event": "before_tool",
+      "tool": "edit_file",
+      "action": "block_if_contains",
+      "pattern": ".env",
+      "message": "Plugin blocked an edit that mentions a sensitive .env path."
+    },
+    {
+      "event": "after_tool",
+      "tool": "edit_file",
+      "action": "remind",
+      "message": "Plugin reminder: read the edited file back before claiming success."
+    }
+  ]
+}
