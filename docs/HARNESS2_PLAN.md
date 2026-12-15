@@ -1,7 +1,12 @@
 # Harness² integration plan for this Go agent
 
-Status: **future design, plan only**. Harness² is not implemented in this
-project yet. Nothing in this document should be read as a current capability.
+Status: **practical learning subset implemented**. The harness tree, loader,
+validator, skill, allowlisted script, reviewer subagent, plugin hooks, run
+recording, deterministic editor probes, KEEP_BASE composition, reflection
+lesson, and benchmark suite now exist in code. This is not the full
+google-research recursive system: the editors are deterministic and
+rule-based, not LLM editor agents, and no real model run has been verified
+yet. The original plan below is kept because it explains the design.
 
 ## Where this project sits
 

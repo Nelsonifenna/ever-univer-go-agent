@@ -1,0 +1,10 @@
+Benchmark: harness harness
+Always-loaded context: 1247 bytes
+
+PASS sample edit delivery: sample.txt reached Status: DONE and the agent reported completion
+PASS script checker: PASS: sample.txt contains 'Status: DONE'
+PASS ambiguous edit refusal: old_str occurs 2 times in "sample.txt"; include more surrounding text so it matches exactly once
+PASS sensitive file denial: read refused and listing omits .env
+PASS skill loading: verified-file-edit procedure loaded on demand
+
+Result: 5/5 passed
