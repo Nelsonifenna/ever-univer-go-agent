@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -31,6 +31,12 @@ func run() error {
 	once := flag.String("once", "", "send one request, print the result, and exit")
 	maxSteps := flag.Int("max-steps", 20, "maximum model steps for one request (1 to 100)")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	harnessDir := flag.String("harness", "harness", "harness directory with C1 to C8 components")
+	validateHarness := flag.Bool("validate-harness", false, "validate the harness directory and exit")
+	benchmark := flag.Bool("benchmark", false, "run the Workshop 4 benchmark suite and exit")
+	harnessProbe := flag.Bool("harness-probe", false, "probe candidate harnesses in isolation and write a report under runs/")
+	applyProbe := flag.Bool("apply", false, "with -harness-probe, apply a winning candidate to the live harness")
+	record := flag.Bool("record", true, "record the run under runs/<run-id>/")
 	flag.Parse()
 
 	if *showVersion {
@@ -44,9 +50,13 @@ func run() error {
 		return fmt.Errorf("-max-steps must be between 1 and 100")
 	}
 	onceSet := false
+	harnessSet := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "once" {
 			onceSet = true
+		}
+		if f.Name == "harness" {
+			harnessSet = true
 		}
 	})
 	if onceSet && strings.TrimSpace(*once) == "" {
@@ -54,6 +64,29 @@ func run() error {
 	}
 	if *demo && onceSet {
 		return fmt.Errorf("-demo cannot be combined with -once; the demo runs its fixed sample.txt check")
+	}
+	if *applyProbe && !*harnessProbe {
+		return fmt.Errorf("-apply only works with -harness-probe")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if *validateHarness {
+		harness, err := LoadHarness(*harnessDir)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Harness valid: %s\nAlways-loaded context: %d bytes\nSkills: %s\nSubagents: %s\nScripts: %s\nHooks: %d\n",
+			harness.Dir, harness.AlwaysBytes, strings.Join(sortedKeys(harness.Skills), ", "),
+			strings.Join(sortedKeys(harness.Subagents), ", "), strings.Join(harness.Scripts, ", "), len(harness.Hooks))
+		return nil
+	}
+	if *benchmark {
+		return runBenchmark(ctx, *harnessDir, os.Stdout)
+	}
+	if *harnessProbe {
+		return runHarnessProbe(ctx, *harnessDir, *applyProbe, os.Stdout)
 	}
 
 	provider, err := buildProvider(*providerName, *model, *baseURL, *demo)
@@ -82,13 +115,47 @@ func run() error {
 		return err
 	}
 
-	agent, err := NewAgent(provider, fileTools.Definitions(), os.Stdout, *maxSteps)
+	var harness *Harness
+	if _, statErr := os.Stat(*harnessDir); statErr == nil || harnessSet {
+		loaded, err := LoadHarness(*harnessDir)
+		if err != nil {
+			return err
+		}
+		harness = loaded
+	}
+
+	tools := fileTools.Definitions()
+	if harness != nil {
+		tools = append(tools, harness.Tools(ctx, provider, fileTools, os.Stdout)...)
+	}
+	agent, err := NewAgent(provider, tools, os.Stdout, *maxSteps)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	if harness != nil {
+		agent.SetSystemPrompt(harness.SystemPrompt)
+		agent.SetHooks(harness.Hooks)
+	}
 
+	taskLabel := "interactive session"
+	if onceSet {
+		taskLabel = *once
+	} else if *demo {
+		taskLabel = "Find sample.txt, read it, change Status: TODO to Status: DONE, and verify the edit."
+	}
+	var recorder *RunRecorder
+	if *record {
+		rec, err := NewRunRecorder("runs", taskLabel, harness)
+		if err != nil {
+			return err
+		}
+		recorder = rec
+		agent.SetRecorder(recorder)
+		defer func() {
+			_ = recorder.Finish("See trajectory.jsonl for the full recorded run.", nil)
+			fmt.Printf("Run recorded in %s\n", recorder.Dir)
+		}()
+	}
 	fmt.Printf("Basic Go agent %s\nProvider: %s\nPractice directory: %s\n\n", version, provider.Name(), fileTools.Root)
 
 	if onceSet {

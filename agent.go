@@ -70,6 +70,30 @@ type Agent struct {
 	history  []Message
 	out      io.Writer
 	maxSteps int
+	system   string
+	hooks    []HookRule
+	recorder Recorder
+}
+
+// Recorder receives structured run events. It must never receive secrets.
+type Recorder interface {
+	Record(event string, payload any)
+}
+
+func (a *Agent) SetSystemPrompt(system string) {
+	if strings.TrimSpace(system) != "" {
+		a.system = system
+	}
+}
+
+func (a *Agent) SetHooks(hooks []HookRule) { a.hooks = hooks }
+
+func (a *Agent) SetRecorder(recorder Recorder) { a.recorder = recorder }
+
+func (a *Agent) record(event string, payload any) {
+	if a.recorder != nil {
+		a.recorder.Record(event, payload)
+	}
 }
 
 func NewAgent(provider Provider, tools []ToolDefinition, out io.Writer, maxSteps int) (*Agent, error) {
@@ -101,6 +125,7 @@ func NewAgent(provider Provider, tools []ToolDefinition, out io.Writer, maxSteps
 		toolBy:   toolBy,
 		out:      out,
 		maxSteps: maxSteps,
+		system:   systemPrompt,
 	}, nil
 }
 
@@ -122,9 +147,10 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (string, error) {
 	}
 
 	a.history = append(a.history, Message{Role: "user", Text: userInput})
+	a.record("user", map[string]any{"text": userInput})
 
 	for step := 1; step <= a.maxSteps; step++ {
-		assistant, err := a.provider.Complete(ctx, systemPrompt, a.History(), a.tools)
+		assistant, err := a.provider.Complete(ctx, a.system, a.History(), a.tools)
 		if err != nil {
 			return "", a.failTurn(err)
 		}
@@ -133,6 +159,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (string, error) {
 		}
 		assistant.Role = "assistant"
 		a.history = append(a.history, assistant)
+		a.record("assistant", assistant)
 
 		if len(assistant.ToolCalls) == 0 {
 			answer := strings.TrimSpace(assistant.Text)
@@ -151,12 +178,16 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (string, error) {
 			results = append(results, a.executeTool(call))
 		}
 		a.history = append(a.history, Message{Role: "tool", ToolResults: results})
+		for _, result := range results {
+			a.record("tool_result", result)
+		}
 	}
 
 	return "", a.failTurn(fmt.Errorf("stopped after %d model steps without a final answer", a.maxSteps))
 }
 
 func (a *Agent) failTurn(err error) error {
+	a.record("error", map[string]any{"error": err.Error()})
 	a.history = append(a.history, Message{
 		Role: "assistant",
 		Text: "[turn failed: " + err.Error() + "]",
@@ -198,6 +229,15 @@ func (a *Agent) executeTool(call ToolCall) ToolResult {
 		input = json.RawMessage(`{}`)
 	}
 	fmt.Fprintf(a.out, "[tool] %s(%s)\n", call.Name, sanitizeForDisplay(string(input)))
+	a.record("tool_call", call)
+
+	for _, hook := range a.hooks {
+		if hook.Event == "before_tool" && hook.Tool == call.Name && hook.Action == "block_if_contains" && hook.Pattern != "" && strings.Contains(string(input), hook.Pattern) {
+			result := ToolResult{ID: call.ID, Name: call.Name, Content: hook.Message, IsError: true}
+			fmt.Fprintf(a.out, "[tool error] %s\n", sanitizeForDisplay(result.Content))
+			return result
+		}
+	}
 
 	tool, ok := a.toolBy[call.Name]
 	if !ok {
@@ -218,6 +258,11 @@ func (a *Agent) executeTool(call ToolCall) ToolResult {
 		return result
 	}
 
+	for _, hook := range a.hooks {
+		if hook.Event == "after_tool" && hook.Tool == call.Name && hook.Action == "remind" && hook.Message != "" {
+			content = strings.TrimSpace(content + "\n" + hook.Message)
+		}
+	}
 	display := content
 	if display == "" {
 		display = "(empty result)"
